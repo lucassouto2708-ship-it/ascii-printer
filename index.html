@@ -8,6 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;700&display=swap">
+<style id="pageRule">@page { size: A4 portrait; }</style>
 <style>
 /* Layout: painel de controles à esquerda, folha de formulário contínuo (green-bar de impressora de linha) à direita */
 :root {
@@ -151,6 +152,33 @@ pre#art {
 .sheet.screen pre#art { background: repeating-linear-gradient(to bottom, var(--screen-bar) 0 calc(var(--lh) * 3), transparent calc(var(--lh) * 3) calc(var(--lh) * 6)); }
 .sheet.nobars pre#art { background: none; }
 
+/* Formato A4: a folha vira uma página em proporção real */
+.out.a4 .scroller {
+  max-height: none; padding: 20px; display: flex; justify-content: center;
+  background: color-mix(in srgb, var(--ink) 7%, var(--bg));
+}
+.out.a4 .sheet {
+  min-width: 0; border: 0; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 1px 2px rgba(0,0,0,.12), 0 6px 20px rgba(0,0,0,.14);
+}
+.out.a4 .sheet::before, .out.a4 .sheet::after { display: none; }
+.warn { color: #b4581f; }
+@media print {
+  @page { margin: 0; }
+  html, body { background: none !important; margin: 0 !important; padding: 0 !important; }
+  header, .panel, .bar, .pngbox, .toast { display: none !important; }
+  .wrap, .app, .out { display: block !important; max-width: none !important; margin: 0 !important; }
+  .scroller { overflow: visible !important; max-height: none !important; padding: 0 !important; background: none !important; }
+  .sheet {
+    width: var(--pw-mm) !important; height: var(--ph-mm) !important; min-width: 0 !important;
+    padding: 10mm !important; border: 0 !important; box-shadow: none !important;
+    display: flex !important; align-items: center; justify-content: center; overflow: hidden;
+  }
+  .sheet::before, .sheet::after { display: none !important; }
+  pre#art { --fs: var(--print-fs) !important; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
 .pngbox { display: flex; flex-direction: column; gap: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px; }
 .pngbox img { max-width: 100%; height: auto; display: block; border-radius: 3px; image-rendering: auto; }
 .pngbox p { margin: 0; color: var(--muted); font-size: 0.85rem; }
@@ -223,6 +251,15 @@ pre#art {
       </div>
 
       <div class="group">
+        <span class="lbl">Formato</span>
+        <div class="seg" role="group" aria-label="Formato da folha">
+          <button type="button" id="fFree" aria-pressed="true">Livre</button>
+          <button type="button" id="fA4p" aria-pressed="false">A4 retrato</button>
+          <button type="button" id="fA4l" aria-pressed="false">A4 paisagem</button>
+        </div>
+      </div>
+
+      <div class="group">
         <label class="check"><input type="checkbox" id="color"> Colorido (cores da imagem)</label>
         <label class="check"><input type="checkbox" id="dither"> Pontilhado (Floyd–Steinberg)</label>
         <label class="check"><input type="checkbox" id="invert"> Inverter densidade</label>
@@ -237,7 +274,7 @@ pre#art {
       <button type="button" class="reset" id="reset">Restaurar ajustes</button>
     </aside>
 
-    <section class="out" aria-label="Resultado">
+    <section class="out" id="out" aria-label="Resultado">
       <div class="bar">
         <span class="meta" id="meta">—</span>
         <div class="actions">
@@ -245,9 +282,10 @@ pre#art {
           <button type="button" class="btn" id="copyHtml">Copiar HTML</button>
           <button type="button" class="btn" id="txt">Baixar .txt</button>
           <button type="button" class="btn" id="png">Baixar PNG</button>
+          <button type="button" class="btn" id="print">Imprimir</button>
         </div>
       </div>
-      <div class="scroller">
+      <div class="scroller" id="scroller">
         <div class="sheet" id="sheet"><pre id="art" aria-label="Arte ASCII gerada"></pre></div>
       </div>
       <div class="pngbox" id="pngbox" hidden>
@@ -274,6 +312,9 @@ pre#art {
   let source = null;   // canvas com a imagem original
   let last = { text: "", html: "", cells: null, cols: 0, rows: 0 };
   let screenMode = false;
+  let format = "free"; // free | a4p | a4l
+  const MARGIN = 10;   // mm
+  const MM_TO_PT = 72 / 25.4;
 
   // ---------- imagem de exemplo ----------
   function makeSample() {
@@ -414,7 +455,8 @@ pre#art {
     last = { text, html, cols, rows, chars, idx, px: useColor ? px : null };
     $("art").innerHTML = html;
     const glyphs = idx.reduce((s, v) => s + (chars[v] !== " " ? 1 : 0), 0);
-    $("meta").textContent = `${cols} × ${rows} caracteres · ${glyphs.toLocaleString("pt-BR")} glifos · ${n} níveis`;
+    last.glyphs = glyphs; last.levels = n;
+    layout();
   }
 
   let raf = 0;
@@ -427,11 +469,58 @@ pre#art {
     $("conOut").textContent = (+$("con").value / 100).toFixed(1) + "×";
     $("gamOut").textContent = (+$("gam").value / 100).toFixed(1);
     $("fsOut").textContent = $("fs").value + " px";
-    $("art").style.setProperty("--fs", $("fs").value + "px");
     $("custom").hidden = $("charset").value !== "custom";
     $("ramp").textContent = ramp().join("");
     $("sheet").classList.toggle("nobars", !$("bars").checked || $("color").checked);
+    layout();
   }
+
+  // ---------- formato A4 / impressão ----------
+  function page() {
+    const land = format === "a4l" || (format === "free" && last.cols * 0.6 > last.rows * 1.2);
+    return land ? { w: 297, h: 210, land } : { w: 210, h: 297, land };
+  }
+  function layout() {
+    if (!last.cols) return;
+    const pg = page(), art = $("art"), sheet = $("sheet");
+    const fsMm = Math.min((pg.w - 2 * MARGIN) / (last.cols * 0.6), (pg.h - 2 * MARGIN) / (last.rows * 1.2)) * 0.98;
+    const pt = fsMm * MM_TO_PT;
+    art.style.setProperty("--print-fs", fsMm.toFixed(3) + "mm");
+    sheet.style.setProperty("--pw-mm", pg.w + "mm");
+    sheet.style.setProperty("--ph-mm", (pg.h - 0.5) + "mm");
+    $("pageRule").textContent = `@page { size: A4 ${pg.land ? "landscape" : "portrait"}; margin: 0; }`;
+    const a4 = format !== "free";
+    $("out").classList.toggle("a4", a4);
+    $("fs").disabled = a4;
+    if (a4) {
+      const avail = $("scroller").clientWidth - 40;
+      const W = Math.max(200, Math.min(avail, pg.land ? 980 : 680));
+      const k = W / pg.w; // px por mm
+      sheet.style.width = W + "px";
+      sheet.style.height = pg.h * k + "px";
+      sheet.style.padding = MARGIN * k + "px";
+      art.style.setProperty("--fs", fsMm * k + "px");
+      $("fsOut").textContent = pt.toFixed(1).replace(".", ",") + " pt (auto)";
+    } else {
+      sheet.style.width = sheet.style.height = sheet.style.padding = "";
+      art.style.setProperty("--fs", $("fs").value + "px");
+      $("fsOut").textContent = $("fs").value + " px";
+    }
+    const tiny = pt < 3;
+    $("meta").innerHTML = `${last.cols} × ${last.rows} caracteres · ${last.glyphs.toLocaleString("pt-BR")} glifos · ${last.levels} níveis` +
+      ` · <span class="${tiny ? "warn" : ""}">A4 ${pg.land ? "paisagem" : "retrato"}: fonte ${pt.toFixed(1).replace(".", ",")} pt${tiny ? " (bem miúda, reduza a largura se quiser ler os caracteres)" : ""}</span>`;
+  }
+  function setFormat(f) {
+    format = f;
+    [["fFree", "free"], ["fA4p", "a4p"], ["fA4l", "a4l"]].forEach(([id, v]) => $(id).setAttribute("aria-pressed", String(v === f)));
+    layout();
+  }
+  $("fFree").onclick = () => setFormat("free");
+  $("fA4p").onclick = () => setFormat("a4p");
+  $("fA4l").onclick = () => setFormat("a4l");
+  $("print").onclick = () => { layout(); window.print(); };
+  window.addEventListener("beforeprint", layout);
+  if (window.ResizeObserver) new ResizeObserver(() => { if (format !== "free") layout(); }).observe($("scroller"));
   function setMode(screen) {
     screenMode = screen;
     $("mPaper").setAttribute("aria-pressed", String(!screen));
